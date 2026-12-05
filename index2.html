@@ -28,6 +28,8 @@
   <div class="balance"><small>Francesca deve ancora a Doriano</small><strong id="due">—</strong></div>
   <p id="credit" class="muted" hidden></p>
   <div class="figures"><div><small>Ricariche a casa</small><strong id="homeCost">—</strong></div><div><small>Spese alle colonnine</small><strong id="publicCost">—</strong></div><div><small>Già rimborsato</small><strong id="paid">—</strong></div><div><small>Spesa complessiva auto</small><strong id="sumEuro">—</strong></div></div>
+  <div class="figures"><div><small>Consumo medio stimato</small><strong id="averageConsumption">—</strong></div></div>
+  <small id="consumptionBasis">Disponibile dopo due ricariche con chilometraggi diversi.</small>
   <button type="button" id="openRefund" disabled>Registra rimborso</button>
   <form id="refundForm" hidden><fieldset><legend>Nuovo rimborso</legend>
     <label for="refundDate">Data del pagamento</label><input id="refundDate" type="date" required>
@@ -135,7 +137,14 @@ function totals(movements) {
     else if(r.tipo==='casa') home+=amount;
     else outside+=amount;
   }
-  return {home,outside,paid,due:home-paid};
+  const charges = movements.filter(r => (r.tipo==='casa'||r.tipo==='colonnina') &&
+    r.km_auto!=null && Number.isFinite(Number(r.km_auto)) &&
+    r.totale_kwh!=null && Number.isFinite(Number(r.totale_kwh)));
+  // Lo storico arriva dal più recente. A parità di km, parte dalla ricarica più vecchia.
+  charges.reverse().sort((a,b)=>a.km_auto-b.km_auto);
+  const km = charges.length>1 ? charges.at(-1).km_auto-charges[0].km_auto : 0;
+  const energy = charges.slice(1).reduce((sum,r)=>sum+Number(r.totale_kwh),0);
+  return {home,outside,paid,due:home-paid,km,consumption:km>0?energy*100/km:null};
 }
 function show() {
   const signed=!!session?.user, active=signed&&!recovery;
@@ -200,6 +209,11 @@ function render() {
     publicCost:total?.outside,paid:total?.paid,sumEuro:(total?.home||0)+(total?.outside||0)})) {
     $(id).textContent=total?cash(value/100):'—';
   }
+  $('averageConsumption').textContent=total?.consumption!=null
+    ? fmt(total.consumption,1)+' kWh/100 km' : '—';
+  $('consumptionBasis').textContent=total?.km>0
+    ? 'Su '+fmt(total.km,0)+' km, in base all’energia ricaricata.'
+    : 'Disponibile dopo due ricariche con chilometraggi diversi.';
   $('credit').hidden=!(total?.due<0);
   if(total?.due<0)$('credit').textContent='Credito di Francesca: '+cash(-total.due/100);
   $('openRefund').disabled=!total||total.due<=0||!$('refundForm').hidden;
