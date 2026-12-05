@@ -72,7 +72,18 @@
 <div class="row"><button id="save" type="submit">Salva ricarica</button><button type="button" id="clear" class="secondary">Pulisci campi</button></div></fieldset></form><p id="homeStatus" class="form-status" role="status"></p></section>
 <section class="card"><h2>Storico condiviso</h2>
 <label for="filter">Mostra ricariche</label><select id="filter"><option value="tutte">Tutte</option><option value="casa">Casa</option><option value="colonnina">Colonnine</option></select>
-<p class="muted" id="historyCount"></p><div class="scroll"><table><thead><tr><th>Data</th><th>Tipo / luogo</th><th>Km auto</th><th>Prima</th><th>Dopo</th><th>kWh</th><th>€/kWh</th><th>Totale</th><th></th></tr></thead><tbody id="history"></tbody></table></div><div class="row" style="margin-top:16px"><button id="refresh" class="secondary">Aggiorna storico</button><button id="export" class="secondary">Esporta CSV</button></div>
+<details id="periodRates">
+<summary>Aggiorna tariffa per periodo</summary>
+<form id="periodRateForm">
+<div class="two"><div><label for="rateFrom">Dal</label><input id="rateFrom" type="date" required></div>
+<div><label for="rateTo">Al</label><input id="rateTo" type="date" required></div></div>
+<label for="periodRate">Prezzo delle ricariche domestiche (€/kWh)</label>
+<input id="periodRate" inputmode="decimal" required>
+<button type="submit">Aggiorna tariffa</button>
+</form>
+</details>
+<p id="rateStatus" role="status"></p>
+<p class="muted" id="historyCount"></p><div class="scroll"><table><thead><tr><th>Data</th><th>Tipo / luogo</th><th>Km auto</th><th>Prima</th><th>Dopo</th><th>kWh</th><th>€/kWh</th><th>Totale</th><th></th></tr></thead><tbody id="history"></tbody><tfoot id="historyTotals"></tfoot></table></div><div class="row" style="margin-top:16px"><button id="refresh" class="secondary">Aggiorna storico</button><button id="export" class="secondary">Esporta CSV</button></div>
 <p class="footer">Le ricariche registrate nella vecchia versione dell'app sono rimaste nel browser originale: non vengono trasferite automaticamente. Esportale prima di cancellare i dati del browser.</p></section></div>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/dist/umd/supabase.min.js"></script>
@@ -141,6 +152,7 @@ function show() {
     reset(); $('publicForm').reset(); $('refundForm').reset();
     $('publicForm').hidden=true; $('refundForm').hidden=true;
     $('openPublic').hidden=false; $('filter').value='tutte';
+    $('periodRateForm').reset(); $('periodRates').open=false; $('rateStatus').textContent='';
     document.dispatchEvent(new Event('q4-session-change'));
     for(const type of Object.keys(ids)) note(type,'');
     render();
@@ -193,7 +205,8 @@ function render() {
   $('openRefund').disabled=!total||total.due<=0||!$('refundForm').hidden;
   const tb=$('history'), list=$('payments'), filter=$('filter').value;
   tb.replaceChildren(); list.replaceChildren();
-  let count=0,kwh=0,nPaid=0;
+  let count=0,kwh=0,nPaid=0,historyCents=0;
+  $('historyTotals').replaceChildren();
   for(const r of rows) {
     if(r.tipo==='rimborso') {
       const li=document.createElement('li'),time=document.createElement('time');
@@ -201,7 +214,7 @@ function render() {
       li.append(time, cash(r.totale_euro));list.append(li);nPaid++;continue;
     }
     if(filter!=='tutte' && r.tipo!==filter)continue;
-    count++;kwh+=Number(r.totale_kwh);
+    count++;kwh+=Number(r.totale_kwh);historyCents+=cents(r.totale_euro);
     const home=r.tipo==='casa', tr=document.createElement('tr');
     cell(tr,day(r.data));
     const place=cell(tr,home?'Casa':'Colonnina · '+r.nome,'place');
@@ -219,7 +232,25 @@ function render() {
       }catch(e){message('Eliminazione non riuscita. '+errorString(e),true);}
       finally{btn.disabled=false;}
     };
-    cell(tr,'').append(btn);tb.append(tr);
+    const actions=cell(tr,'');
+    if(home) {
+      const edit=document.createElement('button');
+      edit.className='secondary sm';edit.textContent='Modifica prezzo';
+      edit.onclick=()=>{
+        const value=prompt('Prezzo in €/kWh per il '+day(r.data),String(r.prezzo_kwh).replace('.',','));
+        if(value!==null) updateRate(value,{p_id:r.id});
+      };
+      actions.append(edit, ' ');
+    }
+    actions.append(btn);tb.append(tr);
+  }
+  if(total) {
+    const footer=document.createElement('tr');
+    const label=document.createElement('th');
+    label.scope='row';label.colSpan=5;label.textContent='TOTALE';
+    footer.append(label);
+    cell(footer,fmt(kwh,3));cell(footer,'');cell(footer,cash(historyCents/100));cell(footer,'');
+    $('historyTotals').append(footer);
   }
   $('historyCount').textContent=total ? (count ? count+' ricariche · '+fmt(kwh,3)+' kWh' : 'Nessuna ricarica per questo filtro.') : 'Caricamento dello storico…';
   if(!nPaid) {const li=document.createElement('li');li.textContent=total?'Nessun rimborso registrato.':'Caricamento…';list.append(li);}
@@ -338,6 +369,44 @@ async function saveMovement(type, data) {
     busy.delete(type);$(submitId[type]).disabled=false;if(fieldset)fieldset.disabled=false;render();
   }
 }
+let ratePending=false;
+async function updateRate(value, selection) {
+  if(ratePending||!session||recovery||!snapshot)return;
+  const price=decimalPlaces(value,6);
+  const status=$('rateStatus');
+  if(!Number.isFinite(price)||price>=1000000) {
+    status.textContent='Inserisci un prezzo valido con al massimo sei decimali.';
+    return;
+  }
+  const account=session.user.id;
+  ratePending=true;
+  status.textContent='Aggiornamento tariffa in corso…';
+  try {
+    const {data,error}=await db.rpc('aggiorna_tariffa_q4',{
+      p_id:null,p_dal:null,p_al:null,...selection,p_prezzo:price
+    });
+    if(error)throw error;
+    if(session?.user.id!==account)return;
+    const refreshed=await load();
+    if(session?.user.id===account)status.textContent=data===0
+      ? 'Nessuna ricarica domestica trovata.'
+      : (data===1?'Tariffa aggiornata per una ricarica.':'Tariffa aggiornata per '+data+' ricariche.')
+        +(refreshed?'':' Aggiorna lo storico per vedere il nuovo saldo.');
+  } catch(error) {
+    if(session?.user.id===account)status.textContent='Aggiornamento non confermato. '+errorString(error);
+  } finally {ratePending=false;}
+}
+$('periodRateForm').onsubmit=e=>{
+  e.preventDefault();
+  const from=$('rateFrom').value,to=$('rateTo').value;
+  if(!from||!to||from>to) {
+    $('rateStatus').textContent='Seleziona un intervallo di date valido.';
+    return;
+  }
+  const price=$('periodRate').value;
+  if(!confirm('Aggiornare la tariffa delle ricariche domestiche dal '+day(from)+' al '+day(to)+'?'))return;
+  updateRate(price,{p_dal:from,p_al:to});
+};
 $('filter').onchange=render;
 $('openPublic').onclick=()=>startPublic();
 document.addEventListener('q4-station',event=>startPublic(event.detail));
