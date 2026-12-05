@@ -26,17 +26,11 @@
 <section class="card" aria-labelledby="money-title">
   <h2 id="money-title">Spese e rimborsi</h2>
   <div class="balance"><small>Francesca deve ancora a Doriano</small><strong id="due">—</strong></div>
-  <p id="credit" class="muted" hidden></p>
-  <div class="figures"><div><small>Ricariche a casa</small><strong id="homeCost">—</strong></div><div><small>Spese alle colonnine</small><strong id="publicCost">—</strong></div><div><small>Già rimborsato</small><strong id="paid">—</strong></div><div><small>Spesa complessiva auto</small><strong id="sumEuro">—</strong></div></div>
+  <div class="figures"><div><small>Spese alle colonnine</small><strong id="publicCost">—</strong></div><div><small>Spesa complessiva auto</small><strong id="sumEuro">—</strong></div></div>
   <div class="figures"><div><small>Consumo medio stimato</small><strong id="averageConsumption">—</strong></div></div>
   <small id="consumptionBasis">Disponibile dopo due ricariche con chilometraggi diversi.</small>
-  <button type="button" id="openRefund" disabled>Registra rimborso</button>
-  <form id="refundForm" hidden><fieldset><legend>Nuovo rimborso</legend>
-    <label for="refundDate">Data del pagamento</label><input id="refundDate" type="date" required>
-    <label for="refundEuro">Importo rimborsato (€)</label><input id="refundEuro" type="text" inputmode="decimal" required placeholder="0,00">
-    <p class="muted" id="refundHint"></p><div class="row"><button id="saveRefund" type="submit">Salva rimborso</button><button type="button" id="closeRefund" class="secondary">Annulla</button></div>
-  </fieldset></form><p id="refundStatus" class="form-status" role="status"></p>
-  <details><summary>Storico dei rimborsi</summary><ul id="payments" class="payments"></ul></details>
+  <div id="refundControls" class="row"><button type="button" id="saveRefund" disabled>Segna come pagato</button></div>
+  <p id="refundStatus" class="form-status" role="status"></p>
 </section>
 <section id="q4-fast" class="card" aria-labelledby="q4-fast-title">
   <h2 id="q4-fast-title">Colonnine rapide vicino a me</h2>
@@ -98,10 +92,10 @@ let db,session=null,rows=[],recovery=false;
 const cash = amount => fmt(amount) + ' €';
 const cents = amount => Math.round(Number(amount) * 100);
 const day = value => value.split('-').reverse().join('/');
-const ids = {casa:'chargeform', colonnina:'publicForm', rimborso:'refundForm'};
+const ids = {casa:'chargeform', colonnina:'publicForm', rimborso:'refundControls'};
 const notices = {casa:'homeStatus', colonnina:'publicStatus', rimborso:'refundStatus'};
 const busy = new Set();
-let snapshot = null, refundQuote = null, generation = 0, owner = null;
+let snapshot = null, generation = 0, owner = null;
 function note(type, text, error=false) {
   const el = $(notices[type]);
   el.textContent = text;
@@ -157,9 +151,9 @@ function show() {
   const next=active ? session.user.id : null;
   if(owner!==next) {
     generation++;
-    owner=next; rows=[]; snapshot=null; refundQuote=null;
-    reset(); $('publicForm').reset(); $('refundForm').reset();
-    $('publicForm').hidden=true; $('refundForm').hidden=true;
+    owner=next; rows=[]; snapshot=null;
+    reset(); $('publicForm').reset();
+    $('publicForm').hidden=true;
     $('openPublic').hidden=false; $('filter').value='tutte';
     $('periodRateForm').reset(); $('periodRates').open=false; $('rateStatus').textContent='';
     document.dispatchEvent(new Event('q4-session-change'));
@@ -205,8 +199,8 @@ function cell(tr,text,cls) {
 }
 function render() {
   const total=snapshot;
-  for(const [id,value] of Object.entries({due:Math.max(0,total?.due||0),homeCost:total?.home,
-    publicCost:total?.outside,paid:total?.paid,sumEuro:(total?.home||0)+(total?.outside||0)})) {
+  for(const [id,value] of Object.entries({due:Math.max(0,total?.due||0),
+    publicCost:total?.outside,sumEuro:(total?.home||0)+(total?.outside||0)})) {
     $(id).textContent=total?cash(value/100):'—';
   }
   $('averageConsumption').textContent=total?.consumption!=null
@@ -214,19 +208,14 @@ function render() {
   $('consumptionBasis').textContent=total?.km>0
     ? 'Su '+fmt(total.km,0)+' km, in base all’energia ricaricata.'
     : 'Disponibile dopo due ricariche con chilometraggi diversi.';
-  $('credit').hidden=!(total?.due<0);
-  if(total?.due<0)$('credit').textContent='Credito di Francesca: '+cash(-total.due/100);
-  $('openRefund').disabled=!total||total.due<=0||!$('refundForm').hidden;
-  const tb=$('history'), list=$('payments'), filter=$('filter').value;
-  tb.replaceChildren(); list.replaceChildren();
-  let count=0,kwh=0,nPaid=0,historyCents=0;
+  $('saveRefund').disabled=!total||total.due<=0||busy.has('rimborso');
+  $('saveRefund').textContent=total&&total.due<=0?'Pagato':'Segna come pagato';
+  const tb=$('history'), filter=$('filter').value;
+  tb.replaceChildren();
+  let count=0,kwh=0,historyCents=0;
   $('historyTotals').replaceChildren();
   for(const r of rows) {
-    if(r.tipo==='rimborso') {
-      const li=document.createElement('li'),time=document.createElement('time');
-      time.dateTime=r.data;time.textContent=day(r.data);
-      li.append(time, cash(r.totale_euro));list.append(li);nPaid++;continue;
-    }
+    if(r.tipo==='rimborso')continue;
     if(filter!=='tutte' && r.tipo!==filter)continue;
     count++;kwh+=Number(r.totale_kwh);historyCents+=cents(r.totale_euro);
     const home=r.tipo==='casa', tr=document.createElement('tr');
@@ -267,7 +256,6 @@ function render() {
     $('historyTotals').append(footer);
   }
   $('historyCount').textContent=total ? (count ? count+' ricariche · '+fmt(kwh,3)+' kWh' : 'Nessuna ricarica per questo filtro.') : 'Caricamento dello storico…';
-  if(!nPaid) {const li=document.createElement('li');li.textContent=total?'Nessun rimborso registrato.':'Caricamento…';list.append(li);}
 }
 function preview() {
   const a=number($('before').value),b=number($('after').value),rate=number($('rate').value);
@@ -283,7 +271,6 @@ function reset(){ $('chargeform').reset();$('date').value=iso();preview(); }
 function finish(type) {
   if(type==='casa')reset();
   if(type==='colonnina'){ $('publicForm').reset();$('publicForm').hidden=true;$('openPublic').hidden=false;previewPublic(); }
-  if(type==='rimborso'){ $('refundForm').reset();$('refundForm').hidden=true;refundQuote=null; }
 }
 const localityCache=new Map();
 let chosenPlace=0, lastLookup=0;
@@ -318,13 +305,6 @@ function startPublic(place) {
   note('colonnina','');$('publicSection').scrollIntoView({block:'start'});
   $(place?'publicKm':'stationName').focus();
 }
-function startRefund(balance) {
-  refundQuote=balance;
-  $('refundForm').hidden=false;$('openRefund').disabled=true;
-  $('refundDate').value=iso();$('refundEuro').value=(balance/100).toFixed(2).replace('.',',');
-  $('refundHint').textContent='Saldo da rimborsare: '+cash(balance/100)+'. Puoi inserire anche un importo parziale.';
-  note('rimborso','');$('refundEuro').focus();
-}
 function restoreIntents() {
   for(const type of Object.keys(ids)) {
     const saved=readIntent(type);
@@ -337,17 +317,14 @@ function restoreIntents() {
       $('publicForm').hidden=false;$('openPublic').hidden=true;
       for(const [id,key] of Object.entries({publicDate:'data',publicKm:'km_auto',stationName:'nome',town:'localita',publicKwh:'totale_kwh',publicEuro:'totale_euro'}))$(id).value=p[key];
       previewPublic();
-    } else {
-      startRefund(cents(saved.quote));$('refundDate').value=p.data;$('refundEuro').value=p.importo;
     }
     note(type,'Verifica del salvataggio precedente in corso.');
   }
 }
 const submitId={casa:'save',colonnina:'savePublic',rimborso:'saveRefund'};
-async function saveMovement(type, data) {
+async function saveMovement(type, data, quote=null) {
   if(busy.has(type)||!session)return;
   const user=session.user.id, last=readIntent(type);
-  const quote=type==='rimborso'?refundQuote/100:null;
   const same=last && JSON.stringify(last.data)===JSON.stringify(data) && last.quote===quote;
   if(last && !same) {
     note(type,'Prima di modificare i dati, aggiorna lo storico per verificare il tentativo precedente.',true);
@@ -367,7 +344,7 @@ async function saveMovement(type, data) {
     if(session?.user?.id!==user)return;
     if(result.error)throw result.error;
     storeIntent(type,null);finish(type);
-    note(type,type==='rimborso'?'Rimborso registrato.':'Ricarica salvata nello storico condiviso.');
+    note(type,type==='rimborso'?'Pagamento registrato.':'Ricarica salvata nello storico condiviso.');
     if(type==='rimborso')snapshot=null;
     await load();
   }catch(e){
@@ -425,8 +402,6 @@ $('filter').onchange=render;
 $('openPublic').onclick=()=>startPublic();
 document.addEventListener('q4-station',event=>startPublic(event.detail));
 $('closePublic').onclick=()=>{finish('colonnina');note('colonnina','');};
-$('closeRefund').onclick=()=>{finish('rimborso');note('rimborso','');render();};
-$('openRefund').onclick=()=>{if(snapshot?.due>0)startRefund(snapshot.due);};
 $('clear').onclick=reset;
 ['before','after','rate'].forEach(id=>$(id).addEventListener('input',preview));
 ['publicKwh','publicEuro'].forEach(id=>$(id).addEventListener('input',previewPublic));
@@ -443,11 +418,14 @@ $('publicForm').onsubmit=e=>{
   if(!name||!town||!Number.isInteger(km)||km<0||km>2147483647||!(k>0&&k<1e9)||!(amount>=0&&amount<1e10))return note('colonnina','Controlla località, km, kWh (massimo tre decimali) e importo (massimo due decimali).',true);
   saveMovement('colonnina',{data:$('publicDate').value,km_auto:km,nome:name,localita:town,totale_kwh:k,totale_euro:amount});
 };
-$('refundForm').onsubmit=e=>{
-  e.preventDefault();
-  const amount=decimalPlaces($('refundEuro').value,2);
-  if(!(amount>0)||cents(amount)>refundQuote)return note('rimborso','Inserisci un importo positivo, entro il saldo, con al massimo due decimali.',true);
-  saveMovement('rimborso',{data:$('refundDate').value,importo:amount});
+$('saveRefund').onclick=()=>{
+  if(!session||!snapshot||snapshot.due<=0||busy.has('rimborso'))return;
+  const amount=snapshot.due/100;
+  if(!confirm('Segnare come pagati '+cash(amount)+' per le ricariche a casa?'))return;
+  const pendingPayment=readIntent('rimborso');
+  const data=pendingPayment?.quote===amount&&pendingPayment.data?.importo===amount
+    ? pendingPayment.data : {data:iso(),importo:amount};
+  saveMovement('rimborso',data,amount);
 };
 $('refresh').onclick=load;
 document.addEventListener('visibilitychange',()=>{if(!document.hidden && session)load();});
